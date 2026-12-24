@@ -59,6 +59,17 @@ const char DEGREES_FAHRENHEIT[] = "\xB0" "F";
 const signed char NO_TEMPERATURE = 127;
 const unsigned MBAR_PER_STEP = 25;
 const unsigned char RDC_UNIT = 0x20;
+
+// The RDC unit's wheel blocks, and the byte in them with the wheel's position.
+struct WheelBlocks {
+    unsigned char first;
+    unsigned char count;
+    unsigned char position;
+};
+
+const WheelBlocks GENERATION_3 = {0x30, 4, 6};
+const WheelBlocks GENERATION_2 = {0x10, 5, 7};    // RDC60 and RDC72; one is the spare wheel's
+const unsigned char UNKNOWN_BLOCK[] = {0x7F, 0x21, 0x12};
 const long POLL_MS = 15000;
 const long FIRST_DISPLAY_MS = 5000;
 const unsigned THREAD_STACK = 65536;
@@ -120,6 +131,7 @@ volatile long opened_ms;
 volatile unsigned views_opened;
 volatile bool temperatures_read;
 volatile bool first_display_over;
+const WheelBlocks *wheel_blocks = &GENERATION_3;    // reading thread only
 volatile signed char temperatures[WHEELS] = {NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE};
 
 bool same_build()
@@ -377,31 +389,38 @@ bool reading_wanted()
     return wanted;
 }
 
-// Reads the RDC unit's four wheel blocks; false once the connection is lost.
+// Reads the RDC unit's wheel blocks; false once the connection is lost.
 bool read_wheels(tyre::Diagnosis &diagnosis, bool logged)
 {
     signed char now[WHEELS] = {NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE};
     int length = 1;
 
-    for (unsigned block = 0; block < WHEELS && length > 0; block++) {
-        unsigned char request[] = {0x21, 0x30 + block};
+    for (unsigned i = 0; i < wheel_blocks->count && length > 0; i++) {
+        unsigned char request[] = {0x21, wheel_blocks->first + i};
         unsigned char answer[32];
         length = diagnosis.request(RDC_UNIT, request, sizeof request, answer, sizeof answer);
 
-        // Answer: 61, block, four bytes of wheel electronics id, position, pressure (2), temperature.
-        if (length >= 10 && answer[0] == 0x61 && answer[6] < WHEELS) {
-            now[answer[6]] = answer[9];
+        // Answer: 61, block, four bytes of wheel electronics id, three with position and pressure, temperature.
+        if (length >= 10 && answer[0] == 0x61 && answer[wheel_blocks->position] < WHEELS) {
+            now[answer[wheel_blocks->position]] = answer[9];
         }
 
         if (logged) {
             char text[120];
-            int used = snprintf(text, sizeof text, "wheel block %u:", block + 1);
+            int used = snprintf(text, sizeof text, "wheel block %02X:", request[1]);
 
             for (int i = 0; i < length; i++) {
                 used += snprintf(text + used, sizeof text - used, " %02X", answer[i]);
             }
 
             log_line(length > 0 ? text : "no answer from the RDC unit");
+        }
+
+        // Only the third generation knows its blocks.
+        if (wheel_blocks == &GENERATION_3 && length == sizeof UNKNOWN_BLOCK &&
+            memcmp(answer, UNKNOWN_BLOCK, sizeof UNKNOWN_BLOCK) == 0) {
+            wheel_blocks = &GENERATION_2;
+            return read_wheels(diagnosis, logged);
         }
     }
 

@@ -49,7 +49,10 @@ the flash backup the stick makes, and have a way to write it back.
   diagnosis, through the CIC's own MOST-over-IP server: when the tyre screen is
   opened and every 15 seconds while it stays open, never otherwise. That
   server's protocol was worked out and documented by josemalm32
-  (`cic-plugin-framework`). Only the RDC LC unit has been asked this way.
+  (`cic-plugin-framework`). The second generation keeps them in other blocks
+  than the third, which its unit refuses; the plugin then asks for its own.
+  That is read from its firmware and works in an emulator, on a car only the
+  RDC LC unit has been asked.
 - While the car stands, the RDC unit gives the values of the last drive.
 
 ## Use
