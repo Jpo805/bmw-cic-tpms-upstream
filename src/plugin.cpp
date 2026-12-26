@@ -1,4 +1,4 @@
-// Tyre pressure plugin for the BMW CIC (HmiMain B1107-501-1121A, QNX 6.3.2, SH4).
+// Tyre pressure plugin for the BMW CIC (HmiMain, QNX 6.3.2, SH4).
 // Shows pressures and temperatures on the stock vehicle status screen, in the
 // fields it has at each wheel and leaves empty on E-series cars.
 //
@@ -24,7 +24,7 @@
 #include "hmimain.h"
 #include "log.h"
 
-#define PLUGIN_VERSION "1.0"
+#define PLUGIN_VERSION "1.0.1"
 
 using tyre::LOG_DIR;
 using tyre::log_line;
@@ -85,6 +85,7 @@ typedef void (*SetVisible)(void *self, int on);
 typedef void (*Destructor)(void *self);
 
 bmw::PluginApp *app;
+const hmimain::Build *build;
 pthread_t hmi_thread;
 bool hooked;
 
@@ -122,20 +123,33 @@ volatile bool temperatures_read;
 volatile bool first_display_over;
 volatile signed char temperatures[WHEELS] = {NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE};
 
-bool same_build()
+bool matches(const hmimain::Build &candidate)
 {
-    for (unsigned i = 0; i < sizeof hmimain::FINGERPRINTS / sizeof hmimain::FINGERPRINTS[0]; i++) {
+    for (unsigned i = 0; i < hmimain::FINGERPRINT_COUNT; i++) {
         const hmimain::Fingerprint &print = hmimain::FINGERPRINTS[i];
+        unsigned long address = candidate.*print.function;
 
-        if (memcmp((const void *)print.address, print.bytes, sizeof print.bytes) != 0) {
+        if (memcmp((const void *)address, print.bytes, print.size) != 0) {
             char text[80];
-            snprintf(text, sizeof text, "code at %08lX differs from HmiMain %s", print.address, hmimain::BUILD);
+            snprintf(text, sizeof text, "not HmiMain %s: code at %08lX differs", candidate.name, address);
             log_line(text);
             return false;
         }
     }
 
     return true;
+}
+
+bool find_build()
+{
+    for (unsigned i = 0; i < hmimain::BUILD_COUNT && !build; i++) {
+        if (matches(hmimain::BUILDS[i])) {
+            build = &hmimain::BUILDS[i];
+            log_line(build->name);
+        }
+    }
+
+    return build != 0;
 }
 
 // True when the property is the class expected at that place in its service.
@@ -155,7 +169,7 @@ bool is_property(const void *property, unsigned long vtable, const char *name)
 
 bool has_value(void *property)
 {
-    return ((PropertyValid)hmimain::PROPERTY_VALID)(property) != 0;
+    return ((PropertyValid)build->property_valid)(property) != 0;
 }
 
 void pressure_text(char *text, unsigned size, unsigned char value)
@@ -187,10 +201,10 @@ void temperature_text(char *text, unsigned size, int value)
 void set_text(unsigned long method, int index, const char *text)
 {
     void *string;
-    ((StringMethod)hmimain::STRING_NEW)(&string);
-    ((StringFormat)hmimain::STRING_FORMAT)(&string, "%s", text);
+    ((StringMethod)build->string_new)(&string);
+    ((StringFormat)build->string_format)(&string, "%s", text);
     ((SetText)method)(screen, index, &string);
-    ((StringMethod)hmimain::STRING_DONE)(&string);
+    ((StringMethod)build->string_done)(&string);
 }
 
 void refresh_screen()
@@ -205,20 +219,20 @@ void refresh_screen()
             (pressures_valid && temperatures_read) || now_ms() - opened_ms >= FIRST_DISPLAY_MS;
     }
 
-    set_text(hmimain::STOCK_SET_UNIT, PRESSURE,
+    set_text(build->stock_set_unit, PRESSURE,
              pressure_unit == UNIT_KPA ? "kPa" : pressure_unit == UNIT_PSI ? "psi" : "bar");
-    set_text(hmimain::STOCK_SET_UNIT, TEMPERATURE,
+    set_text(build->stock_set_unit, TEMPERATURE,
              temperature_unit == UNIT_FAHRENHEIT ? DEGREES_FAHRENHEIT : DEGREES_CELSIUS);
 
     for (unsigned wheel = 0; wheel < WHEELS; wheel++) {
         char text[16];
         pressure_text(text, sizeof text, pressures[wheel]);
-        set_text(hmimain::STOCK_SET_VALUE, wheel * 2 + PRESSURE, text);
+        set_text(build->stock_set_value, wheel * 2 + PRESSURE, text);
         temperature_text(text, sizeof text, temperatures[wheel]);
-        set_text(hmimain::STOCK_SET_VALUE, wheel * 2 + TEMPERATURE, text);
+        set_text(build->stock_set_value, wheel * 2 + TEMPERATURE, text);
     }
 
-    ((SetVisible)hmimain::STOCK_SET_VISIBLE)(screen, 1);
+    ((SetVisible)build->stock_set_visible)(screen, 1);
 }
 
 // True when a pressure or their validity changed.
@@ -284,17 +298,17 @@ void on_units(void *, void *)
 
 int add_listener(void *property, unsigned long *target, bool &built, PropertyCallback callback)
 {
-    ((DelegateTarget)hmimain::DELEGATE_TARGET)(target);
+    ((DelegateTarget)build->delegate_target)(target);
     built = true;
-    return ((AddPropertyListener)hmimain::ADD_PROPERTY_LISTENER)(property, target, callback, 0);
+    return ((AddPropertyListener)build->add_property_listener)(property, target, callback, 0);
 }
 
 // Without the units the values stay in bar and degrees Celsius.
 void listen_units()
 {
-    char *mmi = (char *)((ServiceObject)hmimain::MMI_SERVICE)(hmimain::MMI_INSTANCE);
+    char *mmi = (char *)((ServiceObject)build->mmi_service)(hmimain::MMI_INSTANCE);
 
-    if (!mmi || !is_property(mmi + hmimain::UNITS_MEMBER, hmimain::UNITS_VTABLE, "CNewCurrentUnits")) {
+    if (!mmi || !is_property(mmi + hmimain::UNITS_MEMBER, build->units_vtable, "CNewCurrentUnits")) {
         log_line("no units");
         return;
     }
@@ -310,16 +324,16 @@ void listen_units()
 
 bool listen()
 {
-    if (!((ServiceManager)hmimain::SERVICE_MANAGER)()) {
+    if (!((ServiceManager)build->service_manager)()) {
         log_line("no service manager on this thread");
         return false;
     }
 
-    vehicle = (char *)((ServiceObject)hmimain::VEHICLE_SERVICE)(0);
+    vehicle = (char *)((ServiceObject)build->vehicle_service)(0);
 
-    if (!vehicle || !is_property(vehicle + hmimain::RDC_VALUES_MEMBER, hmimain::RDC_VALUES_VTABLE, "CRDCValues") ||
-        !is_property(vehicle + hmimain::RDC_FLAT_MEMBER, hmimain::RDC_FLAT_VTABLE, "CRDCTireFlat") ||
-        !is_property(vehicle + hmimain::CLAMP_MEMBER, hmimain::CLAMP_VTABLE, "CClampStatus")) {
+    if (!vehicle || !is_property(vehicle + hmimain::RDC_VALUES_MEMBER, build->rdc_values_vtable, "CRDCValues") ||
+        !is_property(vehicle + hmimain::RDC_FLAT_MEMBER, build->rdc_flat_vtable, "CRDCTireFlat") ||
+        !is_property(vehicle + hmimain::CLAMP_MEMBER, build->clamp_vtable, "CClampStatus")) {
         log_line("no vehicle service as expected");
         return false;
     }
@@ -351,7 +365,7 @@ void request_refresh()
     if (!job_queued) {
         job_queued = true;
 
-        if (((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &refresh_job, 0, job_runnable) == -1) {
+        if (((ExecutorAdd)build->executor_add)(executor, app, &refresh_job, 0, job_runnable) == -1) {
             job_queued = false;
         }
     }
@@ -511,10 +525,10 @@ void *read_temperatures(void *)
 // Without the thread the temperatures stay dashes.
 void start_reader()
 {
-    char *unit = (char *)((CurrentProcUnit)hmimain::CURRENT_PROC_UNIT)();
+    char *unit = (char *)((CurrentProcUnit)build->current_proc_unit)();
     void *found = unit ? unit + hmimain::EXECUTOR_OFFSET : 0;
 
-    if (found && *(unsigned long *)found == hmimain::EXECUTOR_VTABLE) {
+    if (found && *(unsigned long *)found == build->executor_vtable) {
         for (unsigned i = 0; i < RUNNABLE_METHODS; i++) {
             job_methods[i] = &runnable_method;
         }
@@ -574,7 +588,7 @@ void on_set_visible(void *self, int on)
 {
     if (on || listening_failed || !pthread_equal(pthread_self(), hmi_thread) ||
         (!first_use_done && !mark_first_use())) {
-        ((SetVisible)hmimain::STOCK_SET_VISIBLE)(self, on);
+        ((SetVisible)build->stock_set_visible)(self, on);
         return;
     }
 
@@ -594,7 +608,7 @@ void on_set_visible(void *self, int on)
         refresh_screen();
     } else {
         leave_screen();
-        ((SetVisible)hmimain::STOCK_SET_VISIBLE)(self, 0);
+        ((SetVisible)build->stock_set_visible)(self, 0);
     }
 
     if (!first_use_done) {
@@ -611,7 +625,7 @@ template <unsigned N> void on_destroyed(void *self)
         leave_screen();
     }
 
-    ((Destructor)hmimain::STOCK_DESTRUCTORS[N].method)(self);
+    ((Destructor)build->stock_destructors[N])(self);
 }
 
 const Destructor DESTROYED[] = {
@@ -624,17 +638,17 @@ typedef char every_destructor_is_hooked[sizeof DESTROYED / sizeof DESTROYED[0] =
 
 volatile unsigned long *stock_slot(unsigned index)
 {
-    return (volatile unsigned long *)hmimain::STOCK_VTABLE + index;
+    return (volatile unsigned long *)build->stock_vtable + index;
 }
 
 bool stock_table_as_expected()
 {
-    bool same = *stock_slot(hmimain::SLOT_SET_VALUE) == hmimain::STOCK_SET_VALUE &&
-                *stock_slot(hmimain::SLOT_SET_UNIT) == hmimain::STOCK_SET_UNIT &&
-                *stock_slot(hmimain::SLOT_SET_VISIBLE) == hmimain::STOCK_SET_VISIBLE;
+    bool same = *stock_slot(hmimain::SLOT_SET_VALUE) == build->stock_set_value &&
+                *stock_slot(hmimain::SLOT_SET_UNIT) == build->stock_set_unit &&
+                *stock_slot(hmimain::SLOT_SET_VISIBLE) == build->stock_set_visible;
 
     for (unsigned i = 0; i < hmimain::STOCK_DESTRUCTOR_COUNT; i++) {
-        same = same && *stock_slot(hmimain::STOCK_DESTRUCTORS[i].index) == hmimain::STOCK_DESTRUCTORS[i].method;
+        same = same && *stock_slot(hmimain::STOCK_DESTRUCTOR_SLOTS[i]) == build->stock_destructors[i];
     }
 
     return same;
@@ -642,7 +656,7 @@ bool stock_table_as_expected()
 
 void hook_screen()
 {
-    if (!same_build()) {
+    if (!find_build()) {
         return;
     }
 
@@ -659,7 +673,7 @@ void hook_screen()
     hmi_thread = pthread_self();
 
     for (unsigned i = 0; i < hmimain::STOCK_DESTRUCTOR_COUNT; i++) {
-        *stock_slot(hmimain::STOCK_DESTRUCTORS[i].index) = (unsigned long)DESTROYED[i];
+        *stock_slot(hmimain::STOCK_DESTRUCTOR_SLOTS[i]) = (unsigned long)DESTROYED[i];
     }
 
     *stock_slot(hmimain::SLOT_SET_VISIBLE) = (unsigned long)&on_set_visible;
@@ -673,10 +687,10 @@ void unhook_screen()
         return;
     }
 
-    *stock_slot(hmimain::SLOT_SET_VISIBLE) = hmimain::STOCK_SET_VISIBLE;
+    *stock_slot(hmimain::SLOT_SET_VISIBLE) = build->stock_set_visible;
 
     for (unsigned i = 0; i < hmimain::STOCK_DESTRUCTOR_COUNT; i++) {
-        *stock_slot(hmimain::STOCK_DESTRUCTORS[i].index) = hmimain::STOCK_DESTRUCTORS[i].method;
+        *stock_slot(hmimain::STOCK_DESTRUCTOR_SLOTS[i]) = build->stock_destructors[i];
     }
 
     hooked = false;
@@ -715,11 +729,11 @@ extern "C" void tyre_destroy(void *plugin)
     // The targets belong to HmiMain's thread; elsewhere they are left, as HmiMain is ending.
     if (pthread_equal(pthread_self(), hmi_thread)) {
         if (rdc_target_built) {
-            ((DelegateTarget)hmimain::DELEGATE_TARGET_DONE)(rdc_target);
+            ((DelegateTarget)build->delegate_target_done)(rdc_target);
         }
 
         if (units_target_built) {
-            ((DelegateTarget)hmimain::DELEGATE_TARGET_DONE)(units_target);
+            ((DelegateTarget)build->delegate_target_done)(units_target);
         }
     }
 

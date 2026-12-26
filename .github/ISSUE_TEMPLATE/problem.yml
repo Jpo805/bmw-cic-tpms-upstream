@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        For now only the HmiMain build `B1107-501-1121A` works; on any other build the plugin does nothing. More builds are planned.
+        For now only the HmiMain builds `B1107-501-1121A` and `B1107-501-1123L` work; on any other build the plugin does nothing. More builds are planned.
 
         **This page is public. Attach only `RDCLOG.TXT` and `RDCPLUGIN.TXT`.** Never attach `RDCBACKUP`, `RDCCODING.TXT`, `RDCEEPROM` or `RDCCORE`: they hold your car's data, the VIN among it, and BMW's software.
   - type: input
