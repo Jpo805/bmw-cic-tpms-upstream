@@ -20,7 +20,8 @@ the flash backup the stick makes, and have a way to write it back.
 ## What the car needs
 
 - A tyre pressure monitor with a sensor in each wheel (RDC), from the factory
-  or retrofitted. The runflat indicator (RPA) measures no pressures.
+  or retrofitted, of the second (RDC60, RDC72) or third generation (RDC LC).
+  The runflat indicator (RPA) measures no pressures.
 - A CIC with the HmiMain build `B1107-501-1121A` (E6x LCI) or
   `B1107-501-1123L` (seen in an E84; not tried in a car yet). On any other build
   the plugin does nothing.
@@ -42,9 +43,10 @@ the flash backup the stick makes, and have a way to write it back.
   number differs) showed pressures and temperatures with the car standing
   (2026-12-23). On a drive it was first
   watched on 2026-12-26: the pressures and temperatures were there.
-- 1.0.1 adds the build `B1107-501-1123L`. The code it uses there was compared
-  with 1121A's and is the same at other addresses; nobody has seen the screen
-  on that build yet.
+- 1.1 adds the build `B1107-501-1123L` and the temperatures of the
+  second-generation RDC unit. Both work in an emulator of the CIC that runs the
+  original firmware, with a stand-in for the RDC unit; neither has been in a
+  car yet.
 - Before it touches HmiMain, the plugin compares the code at every address it
   uses with the bytes in `src/hmimain.h`; if one differs, it does nothing.
 - The pressures come from the RDC unit's bus message `0x31C`. The second
@@ -54,7 +56,10 @@ the flash backup the stick makes, and have a way to write it back.
   diagnosis, through the CIC's own MOST-over-IP server: when the tyre screen is
   opened and every 15 seconds while it stays open, never otherwise. That
   server's protocol was worked out and documented by josemalm32
-  (`cic-plugin-framework`). Only the RDC LC unit has been asked this way.
+  (`cic-plugin-framework`). The second generation keeps them in other blocks
+  than the third, which its unit refuses; the plugin then asks for its own.
+  That is read from its firmware and works in an emulator, on a car only the
+  RDC LC unit has been asked.
 - While the car stands, the RDC unit gives the values of the last drive.
 
 ## Use
@@ -107,7 +112,7 @@ the car's `libAppFramework.A.so`, `libCoreFramework.A.so`, `libecpp-ne.so.4`,
 1. Check that `REMOTE_HMI` is coded active, see
    [What the car needs](#what-the-car-needs).
 2. Take a FAT32 stick (the CIC does not read exFAT) with at least 200 MB free.
-   Unpack `bmw-cic-tpms-1.0.1-install.zip` from the
+   Unpack `bmw-cic-tpms-1.1-install.zip` from the
    [releases](https://github.com/mr-perfekt/bmw-cic-tpms/releases) into its
    root: `copie_scr.sh` and the folder `RDC` lie at the top.
 3. Start the car's electronics and wait until the CIC is fully up, then put the
@@ -117,7 +122,7 @@ the car's `libAppFramework.A.so`, `libCoreFramework.A.so`, `libecpp-ne.so.4`,
 4. Nothing to see? `RDCLOG.TXT` on the stick has the report, with the line
    `fREMOTE_HMI vAKTIV` when the coding is right.
 
-To remove the plugin, do the same with `bmw-cic-tpms-1.0.1-remove.zip`. Its
+To remove the plugin, do the same with `bmw-cic-tpms-1.1-remove.zip`. Its
 `REMOVE.TXT` always wins: delete that file from the stick before you install
 again.
 
