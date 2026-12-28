@@ -23,8 +23,8 @@ the flash backup the stick makes, and have a way to write it back.
   or retrofitted, of the second (RDC60, RDC72) or third generation (RDC LC).
   The runflat indicator (RPA) measures no pressures.
 - A CIC with the HmiMain build `B1107-501-1121A` (E6x LCI) or
-  `B1107-501-1123L` (seen in an E84; not tried in a car yet). On any other build
-  the plugin does nothing.
+  `B1107-501-1123L` (seen in an E84). On any other build the plugin does
+  nothing.
 - **`REMOTE_HMI` coded active (`aktiv`) in the CIC. Without it the CIC loads no
   plugins at all, and this one stays invisible.** The install stick only reads
   this coding and writes it to `RDCLOG.TXT`; it does not change it. A later
@@ -43,10 +43,11 @@ the flash backup the stick makes, and have a way to write it back.
   number differs) showed pressures and temperatures with the car standing
   (2026-12-23). On a drive it was first
   watched on 2026-12-26: the pressures and temperatures were there.
-- 1.1 adds the build `B1107-501-1123L` and the temperatures of the
-  second-generation RDC unit. Both work in an emulator of the CIC that runs the
-  original firmware, with a stand-in for the RDC unit; neither has been in a
-  car yet.
+- 1.1 adds the build `B1107-501-1123L`: its test version 1.0.1-rc1 showed
+  pressures and temperatures in an owner's E84 (2026-12-28).
+- 1.1 also adds the temperatures of the second-generation RDC unit. They work
+  in an emulator of the CIC that runs the original firmware, with a stand-in
+  for the RDC unit, and have not been in a car yet.
 - Before it touches HmiMain, the plugin compares the code at every address it
   uses with the bytes in `src/hmimain.h`; if one differs, it does nothing.
 - The pressures come from the RDC unit's bus message `0x31C`. The second
