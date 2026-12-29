@@ -10,6 +10,12 @@ screen has a field for a pressure and one for a temperature at each wheel, and
 fills them on F-series cars only. This is a plugin for HmiMain, the CIC's user
 interface, that fills them on an E-series car too.
 
+![The CIC's tyre screen with a pressure and a temperature at each wheel](docs/tyre-screen.png)
+
+The picture above is the CIC's firmware with the plugin in an emulator, fed with
+the values of a real drive. In the car, an E63, it looks like this, in bar and
+after switching the CIC to psi:
+
 ![The stock tyre screen on an E63, pressures in bar and temperatures at each wheel](docs/tyre-screen-bar.jpg)
 
 ![The same screen after switching the CIC to psi](docs/tyre-screen-psi.jpg)
