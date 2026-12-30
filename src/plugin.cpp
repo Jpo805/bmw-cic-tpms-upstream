@@ -94,15 +94,19 @@ typedef void (*StringFormat)(void *self, const char *format, ...);
 typedef void (*SetText)(void *self, int index, const void *string);
 typedef void (*SetVisible)(void *self, int on);
 typedef void (*Destructor)(void *self);
+typedef void (*SetUp)(void *self);
 
 bmw::PluginApp *app;
 const hmimain::Build *build;
 pthread_t hmi_thread;
 bool hooked;
+bool set_up_hooked;
 
 // All below on HmiMain's thread only.
 void *screen;    // the stock screen while it shows our values
 bool first_use_done;
+bool first_set_up_done;
+bool coding_logged;
 bool listening;
 bool listening_failed;
 char *vehicle;
@@ -636,6 +640,47 @@ void on_set_visible(void *self, int on)
     }
 }
 
+// In place of the method that lays the screen out when its page is opened.
+// Unless RDC_SAFETY is coded active, HmiMain leaves the values out there and
+// when it draws, so they are switched on in this one object; the coding stays
+// as it is, and with it all else that RDC_SAFETY does.
+//
+// The second base class's entry in HmiMain's table is a stub that moves self
+// to the start of the object and jumps on through r12, HmiMain's global offset
+// table. The plugin has its own in r12, so the function behind it is called.
+template <unsigned N> void on_set_up(void *self)
+{
+    char *object = (char *)self - hmimain::STOCK_SET_UP_BASES[N];
+    unsigned long rdc = *(unsigned long *)(object + hmimain::STOCK_RDC);
+    unsigned long armoured = *(unsigned long *)(object + hmimain::STOCK_ARMOURED);
+    unsigned long *safety = (unsigned long *)(object + hmimain::STOCK_RDC_SAFETY);
+
+    if (!coding_logged) {
+        char text[80];
+        snprintf(text, sizeof text, "coded: RDC or RPA %lu, armoured %lu, RDC_SAFETY %lu", rdc, armoured, *safety);
+        log_line(text);
+        coding_logged = true;
+    }
+
+    bool switch_on = rdc && !*safety && !listening_failed && pthread_equal(pthread_self(), hmi_thread) &&
+                     (first_set_up_done || mark_first_use());
+
+    if (switch_on) {
+        *safety = 1;
+    }
+
+    ((SetUp)build->stock_set_up[0])(object);
+
+    if (switch_on && !first_set_up_done) {
+        first_set_up_done = true;
+        unlink(SCREEN_MARK);
+    }
+}
+
+const SetUp SET_UP[] = {&on_set_up<0>, &on_set_up<1>};
+
+typedef char every_set_up_is_hooked[sizeof SET_UP / sizeof SET_UP[0] == hmimain::STOCK_SET_UP_COUNT ? 1 : -1];
+
 // In place of each destructor of the screen: self is one of its base classes,
 // somewhere inside the object.
 template <unsigned N> void on_destroyed(void *self)
@@ -673,6 +718,29 @@ bool stock_table_as_expected()
     return same;
 }
 
+// Without this the values still show where RDC_SAFETY is coded active.
+void hook_set_up()
+{
+    for (unsigned i = 0; i < hmimain::STOCK_SET_UP_COUNT; i++) {
+        if (*stock_slot(hmimain::STOCK_SET_UP_SLOTS[i]) != build->stock_set_up[i]) {
+            log_line("the screen's set-up is not as expected: RDC_SAFETY must be coded active");
+            return;
+        }
+    }
+
+    if (memcmp((const char *)build->stock_set_up[0] + hmimain::STOCK_SET_UP_OFFSETS_AT, hmimain::STOCK_SET_UP_OFFSETS,
+               sizeof hmimain::STOCK_SET_UP_OFFSETS) != 0) {
+        log_line("the screen's fields are not as expected: RDC_SAFETY must be coded active");
+        return;
+    }
+
+    for (unsigned i = 0; i < hmimain::STOCK_SET_UP_COUNT; i++) {
+        *stock_slot(hmimain::STOCK_SET_UP_SLOTS[i]) = (unsigned long)SET_UP[i];
+    }
+
+    set_up_hooked = true;
+}
+
 void hook_screen()
 {
     if (!find_build()) {
@@ -696,6 +764,7 @@ void hook_screen()
     }
 
     *stock_slot(hmimain::SLOT_SET_VISIBLE) = (unsigned long)&on_set_visible;
+    hook_set_up();
     hooked = true;
     log_line("waiting for the tyre view");
 }
@@ -712,6 +781,11 @@ void unhook_screen()
         *stock_slot(hmimain::STOCK_DESTRUCTOR_SLOTS[i]) = build->stock_destructors[i];
     }
 
+    for (unsigned i = 0; i < hmimain::STOCK_SET_UP_COUNT && set_up_hooked; i++) {
+        *stock_slot(hmimain::STOCK_SET_UP_SLOTS[i]) = build->stock_set_up[i];
+    }
+
+    set_up_hooked = false;
     hooked = false;
 }
 

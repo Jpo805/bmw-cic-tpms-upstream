@@ -40,7 +40,10 @@ the flash backup the stick makes, and have a way to write it back.
   - [EWESB Coder](https://github.com/Wozzify/EWESB-Coder-Cic), a USB stick by
     others that codes it, and four more parameters with it, from inside the
     CIC, without a laptop. Not tried by the author of this plugin.
-- `RDC_SAFETY` coded active in the CIC: it brings up the tyre screen itself.
+- The CIC's own tyre screen. Where it comes up without `RDC_SAFETY` coded active,
+  as in a 2011 US E70, it leaves the values out; the plugin then switches them
+  on in that screen only and does not change the coding. Where it does not come
+  up at all, code `RDC_SAFETY` active.
 
 ## Status
 
@@ -55,7 +58,9 @@ the flash backup the stick makes, and have a way to write it back.
   in an emulator of the CIC that runs the original firmware, with a stand-in
   for the RDC unit, and have not been in a car yet.
 - Before it touches HmiMain, the plugin compares the code at every address it
-  uses with the bytes in `src/hmimain.h`; if one differs, it does nothing.
+  uses with the bytes in `src/hmimain.h`; if one differs, it does nothing. If
+  only the screen's set-up differs, it leaves that alone, and the values need
+  `RDC_SAFETY` coded active.
 - The pressures come from the RDC unit's bus message `0x31C`. The second
   generation (RDC60/RDC72, US cars) fills `0x31C` the same way in its firmware;
   not tried on a car yet.

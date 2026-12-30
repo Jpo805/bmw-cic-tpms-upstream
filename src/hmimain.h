@@ -1,7 +1,9 @@
 // What the plugin calls inside HmiMain, which exports none of it: addresses in
 // each HmiMain build the plugin knows. It first compares the code at each
-// address with the bytes at the end and calls nothing unless one build matches
-// in all of them, so another build only loses the pressures.
+// address with the bytes at the end (the screen's own methods it compares with
+// that screen's method table) and calls nothing unless one build matches
+// in all of them, so another build only loses the pressures. If only
+// stock_set_up differs, the values just need RDC_SAFETY coded active.
 //
 // HmiMain keeps its services per thread: a call for one from a thread that has
 // none dereferences 0. So everything here is called on HmiMain's own thread,
@@ -12,6 +14,7 @@
 namespace hmimain {
 
 const unsigned STOCK_DESTRUCTOR_COUNT = 10;
+const unsigned STOCK_SET_UP_COUNT = 2;
 
 struct Build {
     const char *name;
@@ -66,6 +69,11 @@ struct Build {
     // The stock screen's, one pair per base class, each called with a pointer
     // to that base inside the object; their slots are STOCK_DESTRUCTOR_SLOTS.
     unsigned long stock_destructors[STOCK_DESTRUCTOR_COUNT];
+
+    // void (self): lays the screen out, each time its page is opened. One per
+    // base class too, the second a stub that jumps to the first; their slots
+    // are STOCK_SET_UP_SLOTS.
+    unsigned long stock_set_up[STOCK_SET_UP_COUNT];
 };
 
 // 1121A: CIC_L6_1107 Build 11, the E60 LCI build. 1123L: Build 32, from an E84.
@@ -95,6 +103,7 @@ const Build BUILDS[] = {
         0x081F9270, // string_done
         {0x08A7CA74, 0x08A7CCE4, 0x08A7CA64, 0x08A7CCD4, 0x08A7CA54,
          0x08A7CCC4, 0x08A7CA44, 0x08A7CCB4, 0x08A7CA30, 0x08A7CCA0},
+        {0x08A7CFE0, 0x08A7CFD0},
     },
     {
         "B1107-501-1123L",
@@ -121,6 +130,8 @@ const Build BUILDS[] = {
         0x081F9390, // string_done
         {0x08A7D898, 0x08A7DB08, 0x08A7D888, 0x08A7DAF8, 0x08A7D878,
          0x08A7DAE8, 0x08A7D868, 0x08A7DAD8, 0x08A7D854, 0x08A7DAC4},
+        // Not looked up in this build: 0xE24 after 1121A's, as all of the screen's others.
+        {0x08A7DE04, 0x08A7DDF4},
     },
 };
 const unsigned BUILD_COUNT = sizeof BUILDS / sizeof BUILDS[0];
@@ -172,6 +183,20 @@ const unsigned SLOT_SET_VALUE = 39;
 const unsigned SLOT_SET_UNIT = 40;
 const unsigned SLOT_SET_VISIBLE = 41;
 const unsigned STOCK_DESTRUCTOR_SLOTS[STOCK_DESTRUCTOR_COUNT] = {0, 1, 44, 45, 107, 108, 113, 114, 118, 119};
+const unsigned STOCK_SET_UP_SLOTS[STOCK_SET_UP_COUNT] = {32, 98};
+const unsigned STOCK_SET_UP_BASES[STOCK_SET_UP_COUNT] = {0, 4};    // where in the object self points
+
+// What the screen's object keeps of the coding, 0 or 1, read once when it is
+// made: RDC or RPA_CIC; BAUART sicherheitsfahrzeug (an armoured car);
+// RDC_SAFETY. It lays out and draws the values only with the first and one of
+// the other two; with the armoured car it also colours them.
+const unsigned STOCK_RDC = 0x1B4;
+const unsigned STOCK_ARMOURED = 0x1B8;
+const unsigned STOCK_RDC_SAFETY = 0x1BC;
+
+// Where set-up's code keeps these offsets, to see that they are the same in this build.
+const unsigned STOCK_SET_UP_OFFSETS_AT = 0x1EA;
+const unsigned short STOCK_SET_UP_OFFSETS[] = {STOCK_RDC, 0x17C, STOCK_RDC_SAFETY, 0x500};
 
 struct Fingerprint {
     unsigned long Build::*function;
