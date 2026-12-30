@@ -156,8 +156,9 @@ while loading can put the unit into a restart loop that ends before the
 stick's script gets its turn. So at start-up the plugin only puts its own
 functions into the method table of the tyre screen, and calls into HmiMain
 wait until the driver opens that screen. If HmiMain ends during the first of
-those calls, the plugin leaves the screen alone from the next start on, until
-the stick installs another version.
+those calls, or before the page has shown the values for 2 seconds, the plugin
+leaves the screen alone from the next start on, until the stick installs another
+version. Cutting the power in those first seconds has the same effect.
 
 ## Licence
 

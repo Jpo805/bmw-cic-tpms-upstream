@@ -12,6 +12,7 @@
 //
 // The temperatures are not on the bus: a thread asks the RDC unit for them by
 // diagnosis, only while the tyre view is open.
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -72,6 +73,7 @@ const WheelBlocks GENERATION_2 = {0x10, 5, 7};    // RDC60 and RDC72; one is the
 const unsigned char UNKNOWN_BLOCK[] = {0x7F, 0x21, 0x12};
 const long POLL_MS = 15000;
 const long FIRST_DISPLAY_MS = 5000;
+const long FIRST_USE_MS = 2000;
 const unsigned THREAD_STACK = 65536;
 const unsigned RUNNABLE_WORDS = 16;
 const unsigned RUNNABLE_METHODS = 12;
@@ -102,7 +104,6 @@ bool hooked;
 
 // All below on HmiMain's thread only.
 void *screen;    // the stock screen while it shows our values
-bool first_use_done;
 bool listening;
 bool listening_failed;
 char *vehicle;
@@ -126,12 +127,19 @@ RunnableMethod job_methods[RUNNABLE_METHODS];
 volatile bool job_queued;
 pthread_mutex_t view_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t view_changed = PTHREAD_COND_INITIALIZER;
+
+// The mark of the first use: changed with view_lock held.
+volatile bool first_use_done;
+volatile bool mark_set;
+volatile bool in_use;    // HmiMain's thread is in the screen's method: the mark stays
+
 volatile bool view_open;
 volatile bool ending;
 volatile long opened_ms;
 volatile unsigned views_opened;
 volatile bool temperatures_read;
 volatile bool first_display_over;
+volatile long first_display_ms;
 const WheelBlocks *wheel_blocks = &GENERATION_3;    // reading thread only
 volatile signed char temperatures[WHEELS] = {NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE};
 
@@ -227,8 +235,9 @@ void refresh_screen()
 
     // The first display is of everything at once: dashes until all of it is there or the wait is over.
     if (!first_display_over) {
+        first_display_ms = now_ms();
         first_display_over =
-            (pressures_valid && temperatures_read) || now_ms() - opened_ms >= FIRST_DISPLAY_MS;
+            (pressures_valid && temperatures_read) || first_display_ms - opened_ms >= FIRST_DISPLAY_MS;
     }
 
     set_text(build->stock_set_unit, PRESSURE,
@@ -391,13 +400,45 @@ bool page_shown()
     return *(void *volatile *)(vehicle + hmimain::RDC_FLAT_MEMBER + hmimain::PROPERTY_LISTENERS) != 0;
 }
 
-// The reading thread asks this at least every 250 ms, so it also ends the wait for the first display.
+// With view_lock held.
+void remove_mark()
+{
+    if (mark_set && !in_use) {
+        unlink(SCREEN_MARK);
+        mark_set = false;
+    }
+}
+
+// The first use has gone well once the page has shown the values for a while.
+void end_first_use()
+{
+    if (!mark_set) {
+        return;
+    }
+
+    pthread_mutex_lock(&view_lock);
+    long now = now_ms();
+
+    if (view_open && !in_use && first_display_over && now - first_display_ms >= FIRST_USE_MS &&
+        now - opened_ms >= FIRST_USE_MS) {
+        remove_mark();
+        first_use_done = true;
+    }
+
+    pthread_mutex_unlock(&view_lock);
+}
+
+// The reading thread asks this at least every 250 ms, so it also ends the first use and the wait for the first display.
 bool reading_wanted()
 {
     bool wanted = view_open && page_shown() && !ending;
 
     if (wanted && !first_display_over && now_ms() - opened_ms >= FIRST_DISPLAY_MS) {
         request_refresh();
+    }
+
+    if (wanted) {
+        end_first_use();
     }
 
     return wanted;
@@ -471,6 +512,7 @@ bool close_view_if_left()
 
     if (left) {
         view_open = false;
+        remove_mark();
     }
 
     pthread_mutex_unlock(&view_lock);
@@ -493,6 +535,11 @@ void set_view_open(bool open)
     }
 
     view_open = open;
+
+    if (!open) {
+        remove_mark();
+    }
+
     pthread_cond_signal(&view_changed);
     pthread_mutex_unlock(&view_lock);
 
@@ -580,13 +627,27 @@ bool ignition_on()
     return has_value(clamp) && *(int *)(clamp + hmimain::CLAMP_15) == 1;
 }
 
-// A mark on the disk brackets the first use after each start. Found at the
-// next start, it means HmiMain ended in there: the screen is then left as it
-// was until the stick installs another version and removes the mark.
-bool mark_first_use()
+// A mark on the disk brackets the first use after each start: from before the
+// first call until the page has shown the values for FIRST_USE_MS, or is left.
+// Found at the next start, it means HmiMain ended in there: the screen is then
+// left as it was until the stick installs another version and removes the mark.
+// With view_lock held.
+bool make_mark()
 {
+    if (first_use_done || mark_set) {
+        return true;
+    }
+
     mkdir(LOG_DIR, 0755);
-    int fd = open(SCREEN_MARK, O_WRONLY | O_CREAT, 0644);
+    int fd = open(SCREEN_MARK, O_WRONLY | O_CREAT | O_EXCL, 0644);
+
+    // The disk can still be missing when hook_screen looks for the mark.
+    if (fd < 0 && errno == EEXIST) {
+        listening_failed = true;
+        log_line("the last use of the screen did not end: not used again");
+        return false;
+    }
+
     bool kept = fd >= 0 && fsync(fd) == 0;
 
     if (fd >= 0) {
@@ -598,15 +659,45 @@ bool mark_first_use()
         log_line("no mark on the disk: the screen is left alone this time");
     }
 
+    mark_set = kept;
     return kept;
+}
+
+bool may_use_screen()
+{
+    if (listening_failed || !pthread_equal(pthread_self(), hmi_thread)) {
+        return false;
+    }
+
+    pthread_mutex_lock(&view_lock);
+    bool may = make_mark();
+    in_use = may;
+    pthread_mutex_unlock(&view_lock);
+    return may;
+}
+
+// After may_use_screen allowed it. While the page is open the mark stays for
+// the reading thread to remove; without that thread it goes now.
+void end_use()
+{
+    pthread_mutex_lock(&view_lock);
+    in_use = false;
+
+    if (!view_open) {
+        remove_mark();
+    } else if (!reader_started) {
+        remove_mark();
+        first_use_done = true;
+    }
+
+    pthread_mutex_unlock(&view_lock);
 }
 
 // In place of the screen's own method. On E-series cars it is always called
 // with 0; with 1 HmiMain fills the fields itself.
 void on_set_visible(void *self, int on)
 {
-    if (on || listening_failed || !pthread_equal(pthread_self(), hmi_thread) ||
-        (!first_use_done && !mark_first_use())) {
+    if (on || !may_use_screen()) {
         ((SetVisible)build->stock_set_visible)(self, on);
         return;
     }
@@ -630,10 +721,7 @@ void on_set_visible(void *self, int on)
         ((SetVisible)build->stock_set_visible)(self, 0);
     }
 
-    if (!first_use_done) {
-        first_use_done = screen != 0;
-        unlink(SCREEN_MARK);
-    }
+    end_use();
 }
 
 // In place of each destructor of the screen: self is one of its base classes,
@@ -736,6 +824,10 @@ extern "C" void tyre_destroy(void *plugin)
 {
     log_thread("destroy");
     unhook_screen();
+    pthread_mutex_lock(&view_lock);
+    in_use = false;
+    remove_mark();
+    pthread_mutex_unlock(&view_lock);
 
     if (reader_started) {
         pthread_mutex_lock(&view_lock);

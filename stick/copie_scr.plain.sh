@@ -25,7 +25,7 @@
 # HmiMain's are copied to RDCCORE/ on the stick, each once, for a debugger.
 #
 # A new version removes the mark of a failed use of the tyre view
-# (src/plugin.cpp, mark_first_use), so that the plugin tries it again.
+# (src/plugin.cpp, make_mark), so that the plugin tries it again.
 #
 # The unit's coding is only read, with its own codingtool: REMOTE_HMI, which
 # plugins need, on every run into RDCLOG.TXT, and the whole coding once into
