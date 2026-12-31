@@ -104,6 +104,7 @@ bool hooked;
 
 // All below on HmiMain's thread only.
 void *screen;    // the stock screen while it shows our values
+bool no_mark_logged;
 bool listening;
 bool listening_failed;
 char *vehicle;
@@ -131,7 +132,10 @@ pthread_cond_t view_changed = PTHREAD_COND_INITIALIZER;
 // The mark of the first use: changed with view_lock held.
 volatile bool first_use_done;
 volatile bool mark_set;
-volatile bool in_use;    // HmiMain's thread is in the screen's method: the mark stays
+volatile bool in_use;    // HmiMain's thread is in the screen's method or draws: the mark stays
+bool numbers_drawn[2];       // PRESSURE, TEMPERATURE: a real one has been drawn with the mark there,
+bool numbers_drawn_well[2];    // and for FIRST_USE_MS
+volatile long newest_drawn_ms;    // the first display, or the first real numbers of either kind
 
 volatile bool view_open;
 volatile bool ending;
@@ -139,7 +143,6 @@ volatile long opened_ms;
 volatile unsigned views_opened;
 volatile bool temperatures_read;
 volatile bool first_display_over;
-volatile long first_display_ms;
 const WheelBlocks *wheel_blocks = &GENERATION_3;    // reading thread only
 volatile signed char temperatures[WHEELS] = {NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE};
 
@@ -196,7 +199,7 @@ void pressure_text(char *text, unsigned size, unsigned char value)
 {
     unsigned mbar = value * MBAR_PER_STEP;
 
-    if (!first_display_over || !pressures_valid || value == NO_PRESSURE) {
+    if (value == NO_PRESSURE) {
         snprintf(text, size, "--");
     } else if (pressure_unit == UNIT_KPA) {
         snprintf(text, size, "%u", (mbar + 5) / 10);
@@ -209,7 +212,7 @@ void pressure_text(char *text, unsigned size, unsigned char value)
 
 void temperature_text(char *text, unsigned size, int value)
 {
-    if (!first_display_over || value == NO_TEMPERATURE) {
+    if (value == NO_TEMPERATURE) {
         snprintf(text, size, "--");
     } else if (temperature_unit == UNIT_FAHRENHEIT) {
         snprintf(text, size, "%d", (value * 18 + (value < 0 ? -5 : 5)) / 10 + 32);
@@ -227,6 +230,37 @@ void set_text(unsigned long method, int index, const char *text)
     ((StringMethod)build->string_done)(&string);
 }
 
+bool make_mark();
+void end_use();
+
+// Before drawing: with real numbers of a kind that has not been drawn before
+// (the sensors can sleep for long after the first display), the mark is set
+// again. Where that fails, or the page is not open, that kind stays dashes.
+void begin_drawing(const bool *numbers, bool *allowed)
+{
+    pthread_mutex_lock(&view_lock);
+
+    for (unsigned kind = PRESSURE; kind <= TEMPERATURE; kind++) {
+        allowed[kind] = numbers_drawn_well[kind] || (view_open && numbers_drawn[kind]);
+
+        if (numbers[kind] && !allowed[kind] && view_open) {
+            bool was_done = first_use_done;
+            first_use_done = false;
+            allowed[kind] = make_mark();
+
+            if (allowed[kind]) {
+                numbers_drawn[kind] = true;
+                newest_drawn_ms = now_ms();
+            } else {
+                first_use_done = was_done;
+            }
+        }
+    }
+
+    in_use = true;
+    pthread_mutex_unlock(&view_lock);
+}
+
 void refresh_screen()
 {
     if (!screen) {
@@ -235,10 +269,23 @@ void refresh_screen()
 
     // The first display is of everything at once: dashes until all of it is there or the wait is over.
     if (!first_display_over) {
-        first_display_ms = now_ms();
+        newest_drawn_ms = now_ms();
         first_display_over =
-            (pressures_valid && temperatures_read) || first_display_ms - opened_ms >= FIRST_DISPLAY_MS;
+            (pressures_valid && temperatures_read) || newest_drawn_ms - opened_ms >= FIRST_DISPLAY_MS;
     }
+
+    // The reading thread can change the temperatures meanwhile.
+    signed char warm[WHEELS];
+    memcpy(warm, (const void *)temperatures, WHEELS);
+    bool numbers[2] = {false, false}, allowed[2];
+
+    for (unsigned wheel = 0; wheel < WHEELS && first_display_over; wheel++) {
+        numbers[PRESSURE] = numbers[PRESSURE] || (pressures_valid && pressures[wheel] != NO_PRESSURE);
+        numbers[TEMPERATURE] = numbers[TEMPERATURE] || warm[wheel] != NO_TEMPERATURE;
+    }
+
+    bool within_use = in_use;
+    begin_drawing(numbers, allowed);
 
     set_text(build->stock_set_unit, PRESSURE,
              pressure_unit == UNIT_KPA ? "kPa" : pressure_unit == UNIT_PSI ? "psi" : "bar");
@@ -247,13 +294,17 @@ void refresh_screen()
 
     for (unsigned wheel = 0; wheel < WHEELS; wheel++) {
         char text[16];
-        pressure_text(text, sizeof text, pressures[wheel]);
+        pressure_text(text, sizeof text, numbers[PRESSURE] && allowed[PRESSURE] ? pressures[wheel] : NO_PRESSURE);
         set_text(build->stock_set_value, wheel * 2 + PRESSURE, text);
-        temperature_text(text, sizeof text, temperatures[wheel]);
+        temperature_text(text, sizeof text, numbers[TEMPERATURE] && allowed[TEMPERATURE] ? warm[wheel] : NO_TEMPERATURE);
         set_text(build->stock_set_value, wheel * 2 + TEMPERATURE, text);
     }
 
     ((SetVisible)build->stock_set_visible)(screen, 1);
+
+    if (!within_use) {
+        end_use();
+    }
 }
 
 // True when a pressure or their validity changed.
@@ -403,13 +454,22 @@ bool page_shown()
 // With view_lock held.
 void remove_mark()
 {
-    if (mark_set && !in_use) {
-        unlink(SCREEN_MARK);
+    if (mark_set && !in_use && (unlink(SCREEN_MARK) == 0 || errno == ENOENT)) {
         mark_set = false;
+        memcpy(numbers_drawn, numbers_drawn_well, sizeof numbers_drawn);
     }
 }
 
-// The first use has gone well once the page has shown the values for a while.
+// With view_lock held.
+void first_use_went_well()
+{
+    memcpy(numbers_drawn_well, numbers_drawn, sizeof numbers_drawn);
+    remove_mark();
+    first_use_done = true;
+}
+
+// The first use has gone well once the page has shown the values for a while,
+// and again after the first real numbers, if dashes came before them.
 void end_first_use()
 {
     if (!mark_set) {
@@ -419,10 +479,9 @@ void end_first_use()
     pthread_mutex_lock(&view_lock);
     long now = now_ms();
 
-    if (view_open && !in_use && first_display_over && now - first_display_ms >= FIRST_USE_MS &&
+    if (view_open && !in_use && first_display_over && now - newest_drawn_ms >= FIRST_USE_MS &&
         now - opened_ms >= FIRST_USE_MS) {
-        remove_mark();
-        first_use_done = true;
+        first_use_went_well();
     }
 
     pthread_mutex_unlock(&view_lock);
@@ -629,6 +688,7 @@ bool ignition_on()
 
 // A mark on the disk brackets the first use after each start: from before the
 // first call until the page has shown the values for FIRST_USE_MS, or is left.
+// It comes back for the first real numbers if those were dashes (begin_drawing).
 // Found at the next start, it means HmiMain ended in there: the screen is then
 // left as it was until the stick installs another version and removes the mark.
 // With view_lock held.
@@ -636,6 +696,10 @@ bool make_mark()
 {
     if (first_use_done || mark_set) {
         return true;
+    }
+
+    if (listening_failed) {
+        return false;
     }
 
     mkdir(LOG_DIR, 0755);
@@ -656,7 +720,11 @@ bool make_mark()
 
     if (!kept) {
         unlink(SCREEN_MARK);
-        log_line("no mark on the disk: the screen is left alone this time");
+
+        if (!no_mark_logged) {
+            log_line("no mark on the disk: not used for now");
+            no_mark_logged = true;
+        }
     }
 
     mark_set = kept;
@@ -683,11 +751,10 @@ void end_use()
     pthread_mutex_lock(&view_lock);
     in_use = false;
 
-    if (!view_open) {
+    if (!view_open || (!reader_started && !page_shown())) {
         remove_mark();
     } else if (!reader_started) {
-        remove_mark();
-        first_use_done = true;
+        first_use_went_well();
     }
 
     pthread_mutex_unlock(&view_lock);
@@ -824,7 +891,14 @@ extern "C" void tyre_destroy(void *plugin)
 {
     log_thread("destroy");
     unhook_screen();
+
+    if (pthread_equal(pthread_self(), hmi_thread)) {
+        screen = 0;
+    }
+
+    // A redraw that is still queued makes no mark: nothing would remove it.
     pthread_mutex_lock(&view_lock);
+    view_open = false;
     in_use = false;
     remove_mark();
     pthread_mutex_unlock(&view_lock);

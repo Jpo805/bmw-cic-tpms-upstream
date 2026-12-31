@@ -158,7 +158,9 @@ functions into the method table of the tyre screen, and calls into HmiMain
 wait until the driver opens that screen. If HmiMain ends during the first of
 those calls, or before the page has shown the values for 2 seconds, the plugin
 leaves the screen alone from the next start on, until the stick installs another
-version. Cutting the power in those first seconds has the same effect.
+version. The same goes for the first 2 seconds of the first pressures and
+temperatures, if dashes were shown before them. Cutting the power in those
+seconds has the same effect.
 
 ## Licence
 

@@ -44,6 +44,7 @@ CORES=/mnt/hbdebug/core
 CODING=RDCCODING.TXT
 EEPROM=RDCEEPROM
 RESTART=0
+NEW_VERSION=0
 
 flush() { sync 2>/dev/null; /bin/sync 2>/dev/null; }
 writable() { mount -uw $EFS || mount -u -w /dev/fs0p3 $EFS; }
@@ -157,6 +158,7 @@ install_files() {
         RESTART=$WAS_THERE
     else
         RESTART=1
+        NEW_VERSION=1
         if [ -f "$SCREEN_MARK" ]; then
             rm -f "$SCREEN_MARK" && echo "mark of the last version removed"
         fi
@@ -220,8 +222,17 @@ done
 
 if [ "$RESTART" = 1 ]; then
     echo "restarting the unit: ending HmiMain"
+
+    # The old version can make its mark once more until it has ended.
+    [ "$NEW_VERSION" = 1 ] && rm -f "$SCREEN_MARK"
     flush
     slay -f HmiMain > /dev/null 2>&1
+
+    if [ "$NEW_VERSION" = 1 ]; then
+        rm -f "$SCREEN_MARK"
+        sleep 1
+        rm -f "$SCREEN_MARK"
+    fi
 else
     echo "no restart"
 fi
